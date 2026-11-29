@@ -75,21 +75,33 @@ def catalog():
         return redirect(url_for("login"))
 
     user_id = session["user_id"]
+    regions = ("Не указана", "Глаза", "Нос", "Рот", "Всё лицо")
     error = ""
 
     with connect_db() as db:
         if request.method == "POST":
             name = request.form["name"].strip()
-            if 1 <= len(name) <= 100:
+            region = request.form.get("face_region", "Не указана")
+
+            if 1 <= len(name) <= 100 and region in regions:
                 db.execute(
-                    "INSERT INTO masks (user_id, name) VALUES (%s, %s)",
-                    (user_id, name),
+                    """
+                    INSERT INTO masks (user_id, name, face_region)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (user_id, name, region),
                 )
                 return redirect(url_for("catalog"))
-            error = "Введите название длиной от 1 до 100 символов."
+
+            error = "Проверьте название маски и область наложения."
 
         masks = db.execute(
-            "SELECT name FROM masks WHERE user_id = %s ORDER BY id",
+            """
+            SELECT name, face_region
+            FROM masks
+            WHERE user_id = %s
+            ORDER BY id
+            """,
             (user_id,),
         ).fetchall()
 
@@ -98,22 +110,32 @@ def catalog():
         <meta charset="utf-8">
         <title>Мои маски</title>
         <h1>Мои виртуальные маски</h1>
+
         <form method="post">
             <label>Название <input name="name" maxlength="100" required></label>
+            <label>Область наложения
+                <select name="face_region">
+                    {% for region in regions %}
+                        <option>{{ region }}</option>
+                    {% endfor %}
+                </select>
+            </label>
             <button>Добавить</button>
         </form>
+
         <p>{{ error }}</p>
         <ul>
-            {% for mask in masks %}
-                <li>{{ mask[0] }}</li>
+            {% for name, region in masks %}
+                <li>{{ name }} — {{ region }}</li>
             {% else %}
                 <li>Каталог пока пуст.</li>
             {% endfor %}
         </ul>
+
         <form method="post" action="/logout">
             <button>Выйти</button>
         </form>
-    """, masks=masks, error=error)
+    """, masks=masks, regions=regions, error=error)
 
 
 @app.post("/logout")
