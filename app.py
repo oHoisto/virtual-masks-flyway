@@ -76,6 +76,7 @@ def catalog():
 
     user_id = session["user_id"]
     regions = ("Не указана", "Глаза", "Нос", "Рот", "Всё лицо")
+    only_favorites = request.args.get("favorites") == "1"
     error = ""
 
     with connect_db() as db:
@@ -97,45 +98,98 @@ def catalog():
 
         masks = db.execute(
             """
-            SELECT name, face_region
-            FROM masks
-            WHERE user_id = %s
-            ORDER BY id
+            SELECT m.id, m.name, m.face_region, f.mask_id IS NOT NULL
+            FROM masks AS m
+            LEFT JOIN favorites AS f
+                ON f.mask_id = m.id AND f.user_id = m.user_id
+            WHERE m.user_id = %s
+              AND (%s = FALSE OR f.mask_id IS NOT NULL)
+            ORDER BY m.id
             """,
-            (user_id,),
+            (user_id, only_favorites),
         ).fetchall()
 
     return render_template_string("""
         <!doctype html>
         <meta charset="utf-8">
-        <title>Мои маски</title>
-        <h1>Мои виртуальные маски</h1>
+        <title>Каталог масок</title>
+        <h1>{{ "Избранные маски" if only_favorites else "Мои виртуальные маски" }}</h1>
 
-        <form method="post">
-            <label>Название <input name="name" maxlength="100" required></label>
-            <label>Область наложения
-                <select name="face_region">
-                    {% for region in regions %}
-                        <option>{{ region }}</option>
-                    {% endfor %}
-                </select>
-            </label>
-            <button>Добавить</button>
-        </form>
+        <p>
+            <a href="{{ url_for('catalog') }}">Все маски</a> |
+            <a href="{{ url_for('catalog', favorites=1) }}">Избранное</a>
+        </p>
+
+        {% if not only_favorites %}
+            <form method="post">
+                <label>Название <input name="name" maxlength="100" required></label>
+                <label>Область наложения
+                    <select name="face_region">
+                        {% for region in regions %}
+                            <option>{{ region }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+                <button>Добавить</button>
+            </form>
+        {% endif %}
 
         <p>{{ error }}</p>
         <ul>
-            {% for name, region in masks %}
-                <li>{{ name }} — {{ region }}</li>
+            {% for mask_id, name, region, is_favorite in masks %}
+                <li>
+                    {{ name }} — {{ region }}
+                    <form method="post"
+                          action="{{ url_for('set_favorite', mask_id=mask_id) }}"
+                          style="display:inline">
+                        <input type="hidden" name="view"
+                               value="{{ 'favorites' if only_favorites else 'all' }}">
+                        {% if is_favorite %}
+                            <button name="action" value="remove">Убрать из избранного</button>
+                        {% else %}
+                            <button name="action" value="add">В избранное</button>
+                        {% endif %}
+                    </form>
+                </li>
             {% else %}
-                <li>Каталог пока пуст.</li>
+                <li>{{ "В избранном пока пусто." if only_favorites else "Каталог пока пуст." }}</li>
             {% endfor %}
         </ul>
 
         <form method="post" action="/logout">
             <button>Выйти</button>
         </form>
-    """, masks=masks, regions=regions, error=error)
+    """, masks=masks, regions=regions, only_favorites=only_favorites, error=error)
+
+
+@app.post("/masks/<int:mask_id>/favorite")
+def set_favorite(mask_id):
+    if "user_id" not in session:
+        return redirect(url_for("login"))
+
+    user_id = session["user_id"]
+    action = request.form.get("action")
+
+    with connect_db() as db:
+        if action == "add":
+            db.execute(
+                """
+                INSERT INTO favorites (user_id, mask_id)
+                SELECT user_id, id FROM masks
+                WHERE id = %s AND user_id = %s
+                ON CONFLICT DO NOTHING
+                """,
+                (mask_id, user_id),
+            )
+        elif action == "remove":
+            db.execute(
+                "DELETE FROM favorites WHERE user_id = %s AND mask_id = %s",
+                (user_id, mask_id),
+            )
+
+    if request.form.get("view") == "favorites":
+        return redirect(url_for("catalog", favorites=1))
+    return redirect(url_for("catalog"))
 
 
 @app.post("/logout")
