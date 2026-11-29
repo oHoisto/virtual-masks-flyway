@@ -1,0 +1,122 @@
+import os
+
+import click
+import psycopg
+from flask import Flask, redirect, render_template_string, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
+
+app = Flask(__name__)
+app.secret_key = os.environ["FLASK_SECRET_KEY"]
+
+
+def connect_db():
+    return psycopg.connect(
+        host="127.0.0.1",
+        port=5433,
+        dbname="masks",
+        user="masks_app",
+        password=os.environ["POSTGRES_PASSWORD"],
+    )
+
+
+@app.cli.command("create-user")
+@click.argument("username")
+@click.password_option()
+def create_user(username, password):
+    with connect_db() as db:
+        user = db.execute(
+            """
+            INSERT INTO app_users (username, password_hash)
+            VALUES (%s, %s)
+            ON CONFLICT (username) DO NOTHING
+            RETURNING id
+            """,
+            (username, generate_password_hash(password)),
+        ).fetchone()
+
+    click.echo("Пользователь создан." if user else "Такой логин уже существует.")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    error = ""
+
+    if request.method == "POST":
+        with connect_db() as db:
+            user = db.execute(
+                "SELECT id, password_hash FROM app_users WHERE username = %s",
+                (request.form["username"],),
+            ).fetchone()
+
+        if user and check_password_hash(user[1], request.form["password"]):
+            session.clear()
+            session["user_id"] = user[0]
+            return redirect(url_for("catalog"))
+
+        error = "Неверный логин или пароль."
+
+    return render_template_string("""
+        <!doctype html>
+        <meta charset="utf-8">
+        <title>Вход</title>
+        <h1>Вход в каталог масок</h1>
+        <form method="post">
+            <p><label>Логин <input name="username" required></label></p>
+            <p><label>Пароль <input type="password" name="password" required></label></p>
+            <button>Войти</button>
+        </form>
+        <p>{{ error }}</p>
+    """, error=error)
+
+
+@app.route("/", methods=["GET", "POST"])
+def catalog():
+    if "user_id" not in session:
+        return redirect(url_for("login"))
+
+    user_id = session["user_id"]
+    error = ""
+
+    with connect_db() as db:
+        if request.method == "POST":
+            name = request.form["name"].strip()
+            if 1 <= len(name) <= 100:
+                db.execute(
+                    "INSERT INTO masks (user_id, name) VALUES (%s, %s)",
+                    (user_id, name),
+                )
+                return redirect(url_for("catalog"))
+            error = "Введите название длиной от 1 до 100 символов."
+
+        masks = db.execute(
+            "SELECT name FROM masks WHERE user_id = %s ORDER BY id",
+            (user_id,),
+        ).fetchall()
+
+    return render_template_string("""
+        <!doctype html>
+        <meta charset="utf-8">
+        <title>Мои маски</title>
+        <h1>Мои виртуальные маски</h1>
+        <form method="post">
+            <label>Название <input name="name" maxlength="100" required></label>
+            <button>Добавить</button>
+        </form>
+        <p>{{ error }}</p>
+        <ul>
+            {% for mask in masks %}
+                <li>{{ mask[0] }}</li>
+            {% else %}
+                <li>Каталог пока пуст.</li>
+            {% endfor %}
+        </ul>
+        <form method="post" action="/logout">
+            <button>Выйти</button>
+        </form>
+    """, masks=masks, error=error)
+
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
